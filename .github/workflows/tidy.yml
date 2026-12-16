@@ -1,0 +1,56 @@
+name: Tidy
+
+# Hourly: remove each folder 6 hours after its time in schedule.json (or a folder named by hand),
+# then replace the history with one fresh commit so removed files are not left in old commits.
+on:
+  schedule:
+    - cron: "50 * * * *"
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: "Folder to remove now (optional)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Remove finished folders
+        id: tidy
+        env:
+          SLUG: ${{ inputs.slug }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, os, pathlib, shutil
+          f = pathlib.Path("schedule.json")
+          sched = json.loads(f.read_text()) if f.exists() else {}
+          now, force, gone = dt.datetime.now(dt.timezone.utc), os.environ.get("SLUG", ""), []
+          for slug, at in list(sched.items()):
+              t = dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+              if slug == force or now > t + dt.timedelta(hours=6):
+                  shutil.rmtree(slug, ignore_errors=True)
+                  sched.pop(slug)
+                  gone.append(slug)
+          if force and force not in gone and pathlib.Path(force).is_dir():
+              shutil.rmtree(force)
+              gone.append(force)
+          f.write_text(json.dumps(sched, indent=2) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"gone={' '.join(gone)}\n")
+          print("removed:", gone or "nothing")
+          PY
+
+      - name: Replace history with one commit
+        if: steps.tidy.outputs.gone != ''
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan fresh
+          git add -A
+          git commit -q -m "Update files"
+          git push -q --force origin fresh:main
